@@ -50,9 +50,10 @@ def main():
                 if got != want:
                     diff = [hex(base + k) for k in range(0, len(want), 4) if got[k:k + 4] != want[k:k + 4]][:10]
                     raise SystemExit(f'case {i}: export_botw190.py differs from the C patches in the {name} at {diff}')
-            changed0 = sum(1 for k in range(0, len(got0), 4) if got0[k:k + 4] != img[k:k + 4])
-            changed1 = sum(1 for k in range(patch_off, len(got1) + patch_off, 4) if got1[k - patch_off:k - patch_off + 4] != img[k:k + 4])
-            print(f'case {i}: identical ({changed0} words patched in the text, {changed1} in the patch area)')
+            def changed(got, base):
+                # the image as loader.c maps it: zero-filled past the file (the padding after the file end is not a change)
+                return sum(1 for k in range(0, len(got), 4) if got[k:k + 4] != img[base + k:base + k + 4].ljust(4, b'\0'))
+            print(f'case {i}: identical ({changed(got0, 0)} words patched in the text, {changed(got1, patch_off)} in the patch area)')
     print('export_botw190.py matches runtime/game_patches_botw.c')
 
 

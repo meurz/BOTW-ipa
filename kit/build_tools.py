@@ -113,20 +113,31 @@ def main():
         (x / 'app').mkdir()
         for f in list(here.glob('*.cs')) + [here / 'totk_xlate.csproj']:
             shutil.copy2(f, x / 'app' / f.name)
-        # SPIRV-Cross's sources and its in-process entry (spirv_cross_inproc.cpp includes main.cpp) as a static library.
-        # The Linux translator is linked with libc++ (the csproj's -lc++), so the objects are built with it.
-        libflags = list(SPIRV_CROSS_LIB_FLAGS) + (['-stdlib=libc++'] if linux and cxx == 'clang++' else [])
+        # SPIRV-Cross's sources and its in-process entry (spirv_cross_inproc.cpp includes main.cpp) as a static library,
+        # built with this system's C++ library (libstdc++ with clang / g++ on Linux). The csproj's own path
+        # (TotkSpirvCrossLib) adds macOS's -lc++, which would leave the Linux translator needing libc++.so.1 at run time;
+        # Directory.Build.props puts the library and -lstdc++ into the link instead, so the translator needs only the C++
+        # runtime every Linux desktop has.
+        libflags = list(SPIRV_CROSS_LIB_FLAGS)
         lib_obj = work / 'spirv-lib-objects'
         lib_obj.mkdir(exist_ok=True)
         lib_sources = [src / n for n in B.SPIRV_CROSS_SOURCES if n != 'main.cpp']
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
             list(pool.map(lambda s: sh([cxx, *libflags, '-c', s, '-o', lib_obj / (s.name + '.o')]), lib_sources))
         sh([cxx, *libflags, '-I', src, '-c', here / 'spirv_cross_inproc.cpp', '-o', lib_obj / 'spirv_cross_inproc.cpp.o'])
-        lib = x / 'libtotk_spirv_cross.a'
+        lib = x / 'app/libtotk_spirv_cross.a'
         sh(['ar', 'rcs', lib, *sorted(lib_obj.glob('*.o'))])
+        (x / 'app/Directory.Build.props').write_text(
+            '<Project>\n'
+            '  <!-- BOTW-ipa: the translator\'s SPIRV-Cross static library and the system C++ runtime (libstdc++); the\n'
+            '       csproj\'s TotkSpirvCrossLib path links macOS\'s -lc++ instead. -->\n'
+            '  <ItemGroup>\n'
+            '    <NativeLibrary Include="libtotk_spirv_cross.a" />\n'
+            '    <LinkerArg Include="-lstdc++" />\n'
+            '  </ItemGroup>\n'
+            '</Project>\n')
         sh([a.dotnet, 'publish', x / 'app/totk_xlate.csproj', '-c', 'Release', '-r', rid, '-p:PublishAot=true',
-            '-p:InvariantGlobalization=true', f'-p:RyuSrc={x / "ryujinx-src"}', f'-p:TotkSpirvCrossLib={lib}',
-            '-o', x / 'out'])
+            '-p:InvariantGlobalization=true', f'-p:RyuSrc={x / "ryujinx-src"}', '-o', x / 'out'])
         shutil.copy2(x / 'out/totk_xlate', out / 'totk_xlate')
     for name in ('hactool', 'spirv-cross', 'totk_xlate'):
         (out / name).chmod(0o755)
