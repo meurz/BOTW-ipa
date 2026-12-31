@@ -19,6 +19,14 @@ int mfxup_enabled(void) { return 0; }
 void dm_gfx_set_flag(const char *name, int on) { (void)name; (void)on; }
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
 void botw_phys_tick_trampoline(void) {}
+/* what the Mac game binary's other objects (zeldaVR, world_survey.c, mouse) define; not reached in export mode */
+void *g_vr_headlook;
+void vr_camera_control_read(void *out) { (void)out; }
+int vr_labo_active(void) { return 0; }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
+void runtime_player_init(Module *m) { (void)m; }
+uintptr_t runtime_player_pos_address(void) { return 0; }
 int main(int argc, char **argv) {
     if (argc != 6) return 2;
     FILE *f = fopen(argv[1], "rb"); if (!f) return 2;

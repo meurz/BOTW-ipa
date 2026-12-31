@@ -105,7 +105,7 @@ jobs:
             -DGAME_TOTK_RT=1 -DGAME_BOTW=1 -DGAME_BOTW190=1 \
             -Imng/games/totk/runtime -Imng/games/totk/third_party/d2r_gfx/gfx/nvn/include \
             mng/games/totk/runtime/game_patches_botw.c kit/selftest/export_check.c \
-            -framework CoreFoundation -o export_check
+            -framework CoreFoundation -framework CoreGraphics -o export_check
           python kit/selftest/check_export.py ./export_check
       - name: Tools for the iOS build
         run: |
