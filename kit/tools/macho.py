@@ -146,7 +146,7 @@ def fill(path, contents):
     names = [s.name for s in m.segments]
     first = next((i for i, n in enumerate(names) if n.startswith('__TOTK')), None)
     if first is None:
-        raise MachOError('no __TOTK* segments: not a TOTK-ipa app shell')
+        raise MachOError('no __TOTK* segments: not a BOTW-ipa app shell')
     tail = names[first:]
     if tail[-1] != '__LINKEDIT' or any(not n.startswith('__TOTK') for n in tail[:-1]):
         raise MachOError(f'unsupported segment order after the game sections: {tail}')

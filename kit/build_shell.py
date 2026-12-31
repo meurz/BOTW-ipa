@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""Build the TOTK-ipa app shell on a Mac, without any game file: MacNativeGames' iOS app (games/totk/ios, as
-ios/tools/build_ipa.py builds it) with the game-derived parts left for the import tool.
+"""Build the BOTW-ipa app shell on a Mac, without any game file: MacNativeGames' iOS app for Breath of the Wild 1.9.0
+(games/totk/ios, as ios/tools/build_ipa.py builds it for botw190: GAME_BOTW, game_patches_botw.c, the botw Settings pane,
+its app name, bundle identifier and URL scheme) with the game-derived parts left for the import tool.
 
 Differences from build_ipa.py, all in a copy of games/totk:
-  - Gen/runtime_tables.h, romfs_config.h, shared_fonts_config.h and ios_embed.h are kit/shim's, which read those values
-    from GameData/totk-late.bin at launch (kit/shim/totk_late.c, added to the app's sources);
+  - Gen/ios_embed.h is kit/shim's, which takes the embedded-code hashes from GameData/game-data/embed.txt at launch
+    (kit/shim/botw_late.c, added to the app's sources);
   - Gen/embed.S holds an empty 16 KiB placeholder per module section (same names and protections as gen_embed.py's);
-  - runtime/loader.c loads that file first thing, and runtime/shared_font.c fills its rows from it;
-  - no GameData and no shader seed: the import tool adds both.
+  - no GameData and no shader seed: the import tool adds both;
+  - no app icon (the game's control data is not there to extract it).
 
-    build_shell.py <MacNativeGames checkout> <output folder> [--version v143]
+    build_shell.py <MacNativeGames checkout> <output folder> [--version botw190]
 """
-import argparse, os, shutil, subprocess, sys
+import argparse, os, plistlib, shutil, subprocess, sys
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
 FRAMEWORKS = ['UIKit', 'Metal', 'MetalFX', 'Foundation', 'QuartzCore', 'ImageIO', 'CoreGraphics', 'CoreText',
-              'UniformTypeIdentifiers', 'CoreFoundation', 'AudioToolbox', 'GameController', 'AVFAudio', 'Security']
+              'UniformTypeIdentifiers', 'CoreFoundation', 'AudioToolbox', 'GameController', 'CoreHaptics', 'CoreMotion',
+              'Photos', 'AVFAudio', 'Security']
 
 
 def run(args, cwd, log, env):
@@ -36,11 +38,30 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def pane_for(root, app):
+    """build_ipa.py pane_for: the Settings pane for one app, in place (app 'botw'). A row Root.plist marks with TOTKApp
+    belongs to that app only, 'zelda' to Tears of the Kingdom, Breath of the Wild and Animal Crossing; an unmarked row is
+    everyone's. Any group the dropped rows leave empty goes too."""
+    def mine(s):
+        mark = s.get('TOTKApp')
+        return mark is None or mark == app or (mark == 'zelda' and app in ('totk', 'botw', 'acnh', 'odyssey', 'pla', 'mk8dx', 'p5r', 'aocx'))
+    specs = [s for s in root['PreferenceSpecifiers'] if mine(s)]
+    kept = []
+    for i, s in enumerate(specs):
+        if s.get('Type') == 'PSGroupSpecifier':
+            nxt = specs[i + 1] if i + 1 < len(specs) else None
+            if nxt is None or nxt.get('Type') == 'PSGroupSpecifier':
+                continue
+        kept.append(s)
+    root['PreferenceSpecifiers'] = kept
+    return root
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('mng', type=Path)
     ap.add_argument('out', type=Path)
-    ap.add_argument('--version', default='v143', choices=['v143'])
+    ap.add_argument('--version', default='botw190', choices=['botw190'])
     ap.add_argument('--work', type=Path)
     a = ap.parse_args()
     mng, out = a.mng.resolve(), a.out.resolve()
@@ -48,33 +69,38 @@ def main():
     tree = work / 'totk'
     if tree.exists():
         shutil.rmtree(tree)
-    shutil.copytree(mng / 'games/totk', tree, symlinks=True)
+    # the checkout's shared/runtime and zeldaVR links arrive as the files they name (build_app.py sync_folder)
+    shutil.copytree(mng / 'games/totk', tree, symlinks=False)
     ios, gen, logs = tree / 'ios', tree / 'ios/Gen', work / 'logs'
     gen.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ios / 'tools'))
     from xcode_dir import developer_dir
+    import settings_strings
     env = dict(os.environ, DEVELOPER_DIR=developer_dir())
 
-    for name in ('totk_late.h', 'totk_late.c', 'runtime_tables.h', 'romfs_config.h', 'shared_fonts_config.h', 'ios_embed.h', 'embed.S'):
+    for name in ('ios_embed.h', 'embed.S', 'botw_late.c'):
         shutil.copy2(KIT / 'shim' / name, gen / name)
     replace_once(tree / 'runtime/loader.c', 'int main(int argc,char **argv) {',
-                 'int main(int argc,char **argv) {\n totk_late_load();   /* TOTK-ipa: the tables from GameData/totk-late.bin */')
-    replace_once(tree / 'runtime/shared_font.c', 'static const FontRow rows[SHARED_FONT_COUNT]={SHARED_FONT_ROWS};',
-                 'static FontRow rows[SHARED_FONT_COUNT];   /* TOTK-ipa: filled from GameData/totk-late.bin */')
-    replace_once(tree / 'runtime/shared_font.c', 'static void load(void){',
-                 'static void load(void){\n totk_late_fill_fonts(rows,sizeof rows[0],SHARED_FONT_COUNT);')
+                 'int main(int argc,char **argv) {\n botw_late_load();   /* BOTW-ipa: ios_embed from GameData/game-data/embed.txt */')
 
-    # the project as build_ipa.py generates it for this version, plus the late-binding reader
+    # the project as build_ipa.py writes it for Breath of the Wild 1.9.0
     project = (ios / 'project.yml').read_text()
-    if '          - loader.c' not in project or '      - path: Gen/embed.S' not in project or '-I../build\n' not in project:
+    if '          - game_patches_botw.c\n' not in project or '      - path: Gen/embed.S\n' not in project or '-I../build\n' not in project:
         raise SystemExit('project.yml changed; update kit/build_shell.py')
-    project = project.replace('          - loader.c', '          - loader.c\n          - game_patches.c')
-    project = project.replace('-I../build\n', f'-I../build -DTOTK_GAME_{a.version.upper()}=1\n')
-    project = project.replace('      - path: Gen/embed.S', '      - path: Gen/embed.S\n      - path: Gen/totk_late.c')
+    project = project.replace('          - game_patches_botw.c\n', '          - game_patches.c\n          - game_patches_v143.c\n')
+    project = project.replace('-I../build\n', '-I../build -DGAME_BOTW=1 -DGAME_BOTW190=1\n')
+    project = project.replace('      - path: Gen/embed.S\n', '      - path: Gen/embed.S\n      - path: Gen/botw_late.c\n')
+    # the Settings pane, copied so it can be given the game's own rows (build_ipa.py botw_pane) and the device's language
+    settings = gen / 'Settings.bundle'
+    shutil.rmtree(settings, ignore_errors=True)
+    shutil.copytree(ios / 'Settings.bundle', settings)
+    project = project.replace('      - Settings.bundle', '      - path: Gen/Settings.bundle', 1)
+    (settings / 'Root.plist').write_bytes(plistlib.dumps(pane_for(plistlib.loads((settings / 'Root.plist').read_bytes()), 'botw')))
+    settings_strings.localize(settings)
     (ios / 'project.generated.yml').write_text(project)
 
     deps = tree / 'build/ios-deps'
-    run([sys.executable, ios / 'tools/build_deps.py', deps], tree, logs / 'ios-dependencies.log', env)
+    run([sys.executable, ios / 'tools/build_deps.py', deps, 'iphoneos'], tree, logs / 'ios-dependencies.log', env)
     shutil.copytree(deps / 'include', gen / 'deps/include', dirs_exist_ok=True)
     (gen / 'deps/lib').mkdir(parents=True, exist_ok=True)
     for lib in ('libopus.a', 'libvpx.a'):
@@ -83,7 +109,7 @@ def main():
     flags = [f'-Wl,-segprot,__TOTK{n}W,rw,rw' for n in ('main', 'subsdk0', 'sdk')] + ['-Wl,-segprot,__TOTKX,r-x,r-x']
     (gen / 'totk.xcconfig').write_text('OTHER_LDFLAGS = $(inherited) ' + ' '.join('-framework ' + x for x in FRAMEWORKS) +
                                        ' Gen/deps/lib/libopus.a Gen/deps/lib/libvpx.a ' + ' '.join(flags) + '\n')
-    env.update(TOTK_APP_NAME='Tears of the Kingdom', TOTK_BUNDLE_ID='org.macnativegames.totk')
+    env.update(TOTK_APP_NAME='BotW', TOTK_BUNDLE_ID='org.macnativegames.botw', TOTK_URL_SCHEME='mng-botw')
     run(['xcodegen', 'generate', '--spec', 'project.generated.yml'], ios, logs / 'xcodegen.log', env)
     derived = work / 'derived'
     run(['xcodebuild', '-project', 'TOTKIOS.xcodeproj', '-scheme', 'TOTKIOS', '-configuration', 'Release',
@@ -92,8 +118,8 @@ def main():
     app = derived / 'Build/Products/Release-iphoneos/TOTK.app'
     if not app.is_dir():
         raise SystemExit(f'Xcode did not produce {app}')
-    # as build_ipa.py: the increased-memory-limit entitlement in the executable's ad-hoc signature, which the import
-    # tool keeps when it signs the filled executable again
+    # as build_ipa.py: the increased-memory-limit entitlement in the executable's ad-hoc signature, which the import tool
+    # keeps when it signs the filled executable again
     run(['codesign', '--force', '--sign', '-', '--entitlements', ios / 'Sources/TOTK.entitlements', app / 'TOTK'], ios,
         logs / 'ios-entitlements.log', env)
     target = out / f'{a.version}/TOTK.app'

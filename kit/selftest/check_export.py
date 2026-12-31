@@ -1,44 +1,60 @@
 #!/usr/bin/env python3
-"""Compare kit/tools/export_v143.py with MacNativeGames' C patches (export_check, built on the Mac) on synthetic images:
-every original instruction the patches check is planted at its site, everything else is random words, and the text
-padding after TEXT_END is zero as in a rewritten image.  usage: check_export.py <export_check binary>"""
+"""Compare kit/tools/export_botw190.py with MacNativeGames' C patches (export_check, built on the Mac) on synthetic main
+images: every original instruction the patches check is planted at its site, a few exclusive-load windows (short ones
+inside 16 instructions, one longer) in the text and in the patch area, everything else random words, and the text padding
+after TEXT_END is zero as in a rewritten image.  usage: check_export.py <export_check binary>"""
 import os, random, struct, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-import export_v143 as ex
+import export_botw190 as ex
 
-def image(text_end, file_size, seed):
+
+def planted():
+    return (ex.RENDER_CHECK + ex.PHONE_RENDER_CHECK + ex.REALTIME_CHECK + ex.PAD_REPEAT_CHECK + ex.BLEND_CHECK +
+            ex.KF_ANGLE_CHECK + [(ex.UW_WRITER_AT + 4 * i, w) for i, w in enumerate(ex.UW_WRITER_ORIGINAL)])
+
+
+def excl_words(rn, rt, pair_ld, pair_st):
+    ld = (0x887f0000 if pair_ld else 0x085f7c00) | (rn << 5) | rt
+    st = (0x88200000 if pair_st else 0x08007c00) | (rn << 5) | rt
+    return ld, st
+
+
+def image(text_end, file_size, patch_off, seed):
     rnd = random.Random(seed)
     b = bytearray(rnd.getrandbits(8) for _ in range(file_size)) if file_size < 1 << 16 else bytearray(os.urandom(file_size))
     pad_end = (text_end + 0x3fff) & ~0x3fff
     b[text_end:pad_end] = bytes(pad_end - text_end)
-    plant = [(0x3e5658, 0x1e210808), (0x2daa54, 0xbd425260), (0x2daa58, 0x52a84e08), (0x2daa6c, 0x5e21d800),
-             (0x2daa70, 0x1e201820), (0x2daa74, 0x1e2c1001), (0x2daa78, 0x1e210800),
-             (0x246eac, 0x1e200940), (0x345904, 0x1e210801), (0x24944c, 0x94015e7d), (0x28bc98, 0x9400546a),
-             (0x562a64, 0xbd402920), (0x562a68, 0x52a85909), (0x562a6c, 0x1e270121),
-             (0x628c74, 0xbd40a661), (0xb43460, 0x1e211803), (0x1ff04f4, 0xbd400c20), (0x253fbb0, 0x1e231842)]
-    plant += [(off, orig) for off, orig, _ in ex.FPS60]
-    for off, word in plant:
+    for off, word in planted():
         struct.pack_into('<I', b, off, word)
+    for base, offs in ((0, (0x1000, 0x1200, 0x1400, 0x1600)), (patch_off, (0x100, 0x140, 0x180))):
+        for k, off in enumerate(offs):
+            ld, st = excl_words(rn=(k % 3) + 1, rt=k % 5, pair_ld=k & 1, pair_st=(k >> 1) & 1)
+            struct.pack_into('<I', b, base + off, ld)
+            struct.pack_into('<I', b, base + off + 4 * (20 if k == 3 else 2), st)   # k == 3: the store is out of reach
     return bytes(b)
+
 
 def main():
     harness = sys.argv[1]
-    cases = [(0x2600010, 0x3b00000), (0x2600a04, 0x3b04000), (0x2603400, 0x3c00123)]
+    cases = [(0x2600010, 0x3b00000, 0x3a80000), (0x2600a04, 0x3b04000, 0x3b00000), (0x2603400, 0x3c00123, 0x3b00000)]
     with tempfile.TemporaryDirectory() as tmp:
-        for i, (text_end, size) in enumerate(cases):
-            img = image(text_end, size, i)
-            src, out = Path(tmp, 'main.bin'), Path(tmp, 'x0.bin')
+        for i, (text_end, size, patch_off) in enumerate(cases):
+            img = image(text_end, size, patch_off, i)
+            src, out0, out1 = Path(tmp, 'main.bin'), Path(tmp, 'x0.bin'), Path(tmp, 'x1.bin')
             src.write_bytes(img)
-            subprocess.run([harness, src, f'{text_end:x}', out], check=True, env={k: v for k, v in os.environ.items() if not k.startswith('TOTK_')})
-            want = out.read_bytes()
-            got = ex.export_text(img, text_end, 'main')
-            if got != want:
-                diff = [hex(k) for k in range(0, len(want), 4) if got[k:k + 4] != want[k:k + 4]][:10]
-                raise SystemExit(f'case {i}: export_v143.py differs from the C patches at {diff}')
-            changed = sum(1 for k in range(0, len(want), 4) if want[k:k + 4] != img[k:k + 4])
-            print(f'case {i}: identical ({changed} words patched)')
-    print('export_v143.py matches runtime/game_patches_v143.c')
+            subprocess.run([harness, src, f'{text_end:x}', f'{patch_off:x}', out0, out1], check=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith('TOTK_')})
+            got0, got1 = ex.export_module('main', img, text_end, patch_off)
+            for name, want, got, base in (('text', out0.read_bytes(), got0, 0), ('patch area', out1.read_bytes(), got1, patch_off)):
+                if got != want:
+                    diff = [hex(base + k) for k in range(0, len(want), 4) if got[k:k + 4] != want[k:k + 4]][:10]
+                    raise SystemExit(f'case {i}: export_botw190.py differs from the C patches in the {name} at {diff}')
+            changed0 = sum(1 for k in range(0, len(got0), 4) if got0[k:k + 4] != img[k:k + 4])
+            changed1 = sum(1 for k in range(patch_off, len(got1) + patch_off, 4) if got1[k - patch_off:k - patch_off + 4] != img[k:k + 4])
+            print(f'case {i}: identical ({changed0} words patched in the text, {changed1} in the patch area)')
+    print('export_botw190.py matches runtime/game_patches_botw.c')
+
 
 if __name__ == '__main__':
     main()

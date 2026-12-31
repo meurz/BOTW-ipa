@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fill an app shell's executable with random module parts of realistic sizes (kit/tools/macho.py) and check the result
 independently: every section holds its bytes at a 16 KiB-aligned address, the page hashes match the file, the symbols
-did not move; on a Mac also `codesign --verify` and the entitlements.  usage: macho_check.py <TOTK executable>"""
+did not move; on a Mac also `codesign --verify` and the entitlements.  usage: macho_check.py <BotW executable>"""
 import hashlib, os, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))

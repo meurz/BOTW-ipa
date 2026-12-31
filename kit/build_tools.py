@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Build the import tool's helper programs for this computer (Linux, macOS or Windows), from MacNativeGames' pinned sources:
+"""Build the import tool's helper programs for this computer (Linux or macOS arm64), from MacNativeGames' pinned sources:
 
   hactool      the update merge (build_app.build_hactool's pinned commit and patches; on Linux the bounded base-file
-               view uses glibc's fopencookie instead of BSD funopen, on Windows - MSYS2 MinGW-w64, no stdio cookies - it
-               is a temporary copy that is deleted when closed)
+               view uses glibc's fopencookie instead of BSD funopen)
   spirv-cross  SPIRV-Cross at build_app.SPIRV_CROSS with its Release flags
-  totk_xlate   the shader translator (games/totk/tools/totk_xlate, NativeAOT) - on macOS arm64 the repository's prebuilt
+  totk_xlate   the shader translator (games/totk/tools/totk_xlate, NativeAOT), with SPIRV-Cross compiled into it as
+               publish_native.sh does (the patches of games/totk/prebuilt/macos-arm64/totk_xlate.patches, and
+               spirv_cross_inproc.cpp) - on macOS arm64 the repository's prebuilt
 
     build_tools.py <MacNativeGames checkout> <output folder> [--dotnet dotnet]
 """
@@ -26,35 +27,9 @@ LINUX_SEEK = [
     ('#define _DARWIN_C_SOURCE 1\n', '#define _GNU_SOURCE 1\n#define _DARWIN_C_SOURCE 1\n'),
 ]
 
-
-# Windows: build_app's funopen view of the base program NCA (from its typedef to the end of mng_open_base) becomes this
-WINDOWS_BASE = r'''
-/* TOTK-ipa (Windows): MinGW has no stdio cookie streams, so the bounded view is a temporary copy of the range, in TMP,
-   deleted when hactool closes it ("D"). */
-static FILE *mng_open_base(const char *path) {
-    const char *start = getenv("MNG_BASE_RANGE_OFFSET"), *size = getenv("MNG_BASE_RANGE_SIZE");
-    if (!start && !size) return fopen(path, "rb");
-    if (!start || !size) return NULL;
-    char *end1, *end2;
-    unsigned long long a = strtoull(start, &end1, 10), n = strtoull(size, &end2, 10);
-    if (!*start || !*size || *end1 || *end2 || !n) return NULL;
-    FILE *in = fopen(path, "rb");
-    if (!in) return NULL;
-    char *name = _tempnam(NULL, "mngbase");
-    FILE *out = name ? fopen(name, "w+bD") : NULL;
-    free(name);
-    if (!out || fseeko64(in, (off64_t)a, SEEK_SET)) { if (out) fclose(out); fclose(in); return NULL; }
-    static unsigned char buffer[1 << 20];
-    while (n) {
-        size_t want = n < sizeof buffer ? (size_t)n : sizeof buffer;
-        if (fread(buffer, 1, want, in) != want || fwrite(buffer, 1, want, out) != want) { fclose(out); fclose(in); return NULL; }
-        n -= want;
-    }
-    fclose(in);
-    if (fflush(out) || fseeko64(out, 0, SEEK_SET)) { fclose(out); return NULL; }
-    return out;
-}
-'''
+# the SPIRV-Cross objects of the static library the translator links: the same sources as its program, and its main.cpp
+# inside spirv_cross_inproc.cpp (publish_native.sh)
+SPIRV_CROSS_LIB_FLAGS = ('-O3', '-DNDEBUG', '-std=c++11', '-Wno-deprecated-declarations', '-fPIC')
 
 
 def sh(args, cwd=None, env=None):
@@ -78,30 +53,19 @@ def main():
     logs = work / 'logs'
     logs.mkdir(exist_ok=True)
     linux = sys.platform.startswith('linux')
-    windows = sys.platform == 'win32'
-    exe = '.exe' if windows else ''
 
-    # hactool: build_app's own fetch and patches; the Linux / Windows file view is swapped in just before make
+    # hactool: build_app's own fetch and patches; the Linux file view is swapped in just before make
     real_run = B.run
     def run(cmd, log, cwd=None, env=None, quiet=True):
-        if (linux or windows) and cmd and cmd[0] == 'make':
+        if linux and cmd and cmd[0] == 'make':
             main_c = Path(cwd) / 'main.c'
             text = main_c.read_text()
-            if linux and 'fopencookie(' not in text:
+            if 'fopencookie(' not in text:
                 for old, new in LINUX_SEEK:
                     if text.count(old) != 1:
                         raise SystemExit(f'hactool main.c: expected one "{old}" (MacNativeGames changed its hactool patch)')
                     text = text.replace(old, new)
-            if windows and '_tempnam(' not in text:
-                first = text.find('typedef struct { FILE *file; off_t start, size, position; } mng_base_range;')
-                last = text.find('int main(int argc, char **argv)')
-                if first < 0 or last < first or 'static FILE *mng_open_base(const char *path)' not in text[first:last]:
-                    raise SystemExit('hactool main.c: build_app\'s base-file view changed; update kit/build_tools.py')
-                text = text[:first] + WINDOWS_BASE + '\n' + text[last:]
-            main_c.write_text(text)
-            if windows:   # MinGW-w64: gcc, hactool.exe, no runtime DLLs
-                cmd = [c for c in cmd if not str(c).startswith('CC=')] + [
-                    'CC=gcc', 'EXEEXT=.exe', 'LDFLAGS=-static -lmbedtls -lmbedx509 -lmbedcrypto']
+                main_c.write_text(text)
         try:
             return real_run(cmd, log, cwd=cwd, env=env, quiet=quiet)
         except B.BuildError:
@@ -109,7 +73,7 @@ def main():
             raise
     B.run = run
     built = B.build_hactool(tree, logs)
-    shutil.copy2(built.with_name(built.name + exe), out / f'hactool{exe}')
+    shutil.copy2(built, out / 'hactool')
 
     # SPIRV-Cross with build_app's pinned commit and Release flags
     src = work / 'src/SPIRV-Cross'
@@ -117,10 +81,10 @@ def main():
     flags = [f for f in B.SPIRV_CROSS_FLAGS if f not in ('-arch', 'arm64')]
     objs = work / 'spirv-obj'
     objs.mkdir(exist_ok=True)
-    cxx = 'g++' if windows else 'clang++' if shutil.which('clang++') else 'c++'
+    cxx = 'clang++' if shutil.which('clang++') else 'c++'
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         list(pool.map(lambda n: sh([cxx, *flags, '-c', src / n, '-o', objs / (n + '.o')]), B.SPIRV_CROSS_SOURCES))
-    sh([cxx, *[objs / (n + '.o') for n in B.SPIRV_CROSS_SOURCES], *(['-static'] if windows else []), '-o', out / f'spirv-cross{exe}'])
+    sh([cxx, *[objs / (n + '.o') for n in B.SPIRV_CROSS_SOURCES], '-o', out / 'spirv-cross'])
 
     # the shader translator
     prebuilt = mng / 'games/totk/prebuilt/macos-arm64/totk_xlate'
@@ -129,9 +93,12 @@ def main():
             raise SystemExit('the prebuilt translator does not match its .sha256')
         shutil.copy2(prebuilt, out / 'totk_xlate')
     else:
-        rid = {('linux', 'x86_64'): 'linux-x64', ('linux', 'aarch64'): 'linux-arm64', ('win32', 'AMD64'): 'win-x64'}[
+        rid = {('linux', 'x86_64'): 'linux-x64', ('linux', 'aarch64'): 'linux-arm64'}[
             ('linux' if linux else sys.platform, platform.machine())]
         here = mng / 'games/totk/tools/totk_xlate'
+        # the translator is built with the patches its prebuilt folder's recipe names, in that order
+        recipe = mng / 'games/totk/prebuilt/macos-arm64/totk_xlate.patches'
+        patches = [line.strip() for line in recipe.read_text().splitlines() if line.strip() and not line.startswith('#')]
         x = work / 'xlate'
         if x.exists():
             shutil.rmtree(x)
@@ -139,18 +106,30 @@ def main():
         for d in (x / 'ryujinx-src/src').glob('*/'):
             for sub in ('obj', 'bin'):
                 shutil.rmtree(d / sub, ignore_errors=True)
-        for p in sorted((here / 'patches').glob('*.patch')):   # git apply: the same on every system (publish_native.sh uses patch)
+        for name in patches:   # git apply: the same on every system (publish_native.sh uses patch)
             # outside any repository (else git apply takes the paths relative to the enclosing checkout)
-            sh(['git', 'apply', '-p1', '--whitespace=nowarn', p], cwd=x / 'ryujinx-src',
+            sh(['git', 'apply', '-p1', '--whitespace=nowarn', here / 'patches' / name], cwd=x / 'ryujinx-src',
                env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(x)))
         (x / 'app').mkdir()
         for f in list(here.glob('*.cs')) + [here / 'totk_xlate.csproj']:
             shutil.copy2(f, x / 'app' / f.name)
+        # SPIRV-Cross's sources and its in-process entry (spirv_cross_inproc.cpp includes main.cpp) as a static library.
+        # The Linux translator is linked with libc++ (the csproj's -lc++), so the objects are built with it.
+        libflags = list(SPIRV_CROSS_LIB_FLAGS) + (['-stdlib=libc++'] if linux and cxx == 'clang++' else [])
+        lib_obj = work / 'spirv-lib-objects'
+        lib_obj.mkdir(exist_ok=True)
+        lib_sources = [src / n for n in B.SPIRV_CROSS_SOURCES if n != 'main.cpp']
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
+            list(pool.map(lambda s: sh([cxx, *libflags, '-c', s, '-o', lib_obj / (s.name + '.o')]), lib_sources))
+        sh([cxx, *libflags, '-I', src, '-c', here / 'spirv_cross_inproc.cpp', '-o', lib_obj / 'spirv_cross_inproc.cpp.o'])
+        lib = x / 'libtotk_spirv_cross.a'
+        sh(['ar', 'rcs', lib, *sorted(lib_obj.glob('*.o'))])
         sh([a.dotnet, 'publish', x / 'app/totk_xlate.csproj', '-c', 'Release', '-r', rid, '-p:PublishAot=true',
-            '-p:InvariantGlobalization=true', f'-p:RyuSrc={x / "ryujinx-src"}', '-o', x / 'out'])
-        shutil.copy2(x / f'out/totk_xlate{exe}', out / f'totk_xlate{exe}')
+            '-p:InvariantGlobalization=true', f'-p:RyuSrc={x / "ryujinx-src"}', f'-p:TotkSpirvCrossLib={lib}',
+            '-o', x / 'out'])
+        shutil.copy2(x / 'out/totk_xlate', out / 'totk_xlate')
     for name in ('hactool', 'spirv-cross', 'totk_xlate'):
-        (out / (name + exe)).chmod(0o755)
+        (out / name).chmod(0o755)
     print('tools ready:', ', '.join(sorted(p.name for p in out.iterdir())))
 
 

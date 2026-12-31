@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""GameData/totk-late.bin (read by kit/shim/totk_late.c) and the embedded module parts (ios/tools/gen_embed.py's split).
+"""GameData/game-data/embed.txt (read by kit/shim/botw_late.c) and the embedded module parts (ios/tools/gen_embed.py's split).
 
-totk-late.bin holds what build_ipa.py would compile into the app from the player's files: the module tables of
-scripts/prepare_runtime.py (analysis/<version>-port/runtime-layout.json), the RomFS identity of
-scripts/prepare_romfs_backend.py, the shared fonts of scripts/prepare_shared_fonts.py and gen_embed.py's hashes.
-All integers little-endian; text fields are 80 bytes, NUL-terminated.
+What build_ipa.py compiles into the app as ios_embed.h is the SHA-256 of each module's three parts: its exported text (x0),
+the rewritten image's data between text and the rewriter's patch area (w), and its exported patch area (x1). The shell
+holds an empty placeholder per part (kit/shim/embed.S) and takes the hashes from embed.txt at launch.
+
+embed.txt: one "KEY VALUE" line per part (README of game_data.h), VALUE the 64 lowercase hex digits.
 """
-import hashlib, json, struct
+import hashlib
 from pathlib import Path
 
 PG = 0x4000
-HEX = 80
-MASK = (1 << 64) - 1
-NAMES = ('main', 'subsdk0', 'sdk')
+NAMES = ('main', 'subsdk0', 'sdk')   # the loader's order: main, subsdk0, sdk
 
 
 def up(n):
@@ -23,81 +22,37 @@ def fixups(path):
     return dict(line[2:].split() for line in Path(path).read_text().splitlines())
 
 
-def embed_parts(rewritten, name, text):
-    """gen_embed.py for one module: the bytes of its sections x0 (__TOTKX), w (__TOTK<name>W) and x1 (__TOTKX) and
-    their SHA-256. `text` is the exported x0 (main with the game patches)."""
-    data = (Path(rewritten) / f'{name}.patched.bin').read_bytes()
-    hdr = fixups(Path(rewritten) / f'{name}.fixups.tsv')
-    text_end, patch = int(hdr['TEXT_END'], 16), int(hdr['PATCH_OFF'], 16)
-    key = int(hdr['KEY_PAGE_OFF'], 16)
-    x0, x1 = up(text_end), up(len(data))
-    if len(text) != x0:
-        raise ValueError(f'{name}: exported x0 must be exactly {x0:#x} bytes, got {len(text):#x}')
+def embed_parts(rewritten, name, x0, x1):
+    """gen_embed.py for one module: the bytes of its sections x0 (__TOTKX), w (__TOTK<name>W) and x1 (__TOTKX), and
+    their SHA-256. `x0` and `x1` are the exported text and patch area (export_botw190); the data part is the rewritten
+    image's own bytes between them (relocations never reach x0 or x1)."""
+    rewritten = Path(rewritten)
+    data = (rewritten / f'{name}.patched.bin').read_bytes()
+    hdr = fixups(rewritten / f'{name}.fixups.tsv')
+    text_end, patch, key = int(hdr['TEXT_END'], 16), int(hdr['PATCH_OFF'], 16), int(hdr['KEY_PAGE_OFF'], 16)
+    x0_end, x1_end = up(text_end), up(len(data))
     if patch < 0:
-        file_end = int(hdr['FILE_IMAGE_LEN'], 16)
-        if file_end % PG or x0 > file_end or key % PG:
-            raise ValueError(f'{name}: invalid far patch layout')
-        ranges = [(0, x0), (x0, file_end), (file_end, x1)]
-    else:
-        if patch % PG or x0 > key or key + PG > patch:
-            raise ValueError(f'{name}: invalid patch layout')
-        ranges = [(0, x0), (x0, patch), (patch, x1)]
-    parts = []
-    for i, (lo, hi) in enumerate(ranges):
-        source = text if i == 0 else data
-        chunk = source[lo:min(hi, len(source))] if lo < len(source) else b''
-        chunk += bytes(hi - lo - len(chunk))
-        parts.append(chunk)
+        raise ValueError(f'{name}: a leading patch area is not an iPhone / iPad module layout')
+    if patch % PG or x0_end > key or key + PG > patch:
+        raise ValueError(f'{name}: invalid patch layout')
+    if len(x0) != x0_end:
+        raise ValueError(f'{name}: exported text must be exactly {x0_end:#x} bytes, got {len(x0):#x}')
+    if len(x1) != x1_end - patch:
+        raise ValueError(f'{name}: exported patch area must be exactly {x1_end - patch:#x} bytes, got {len(x1):#x}')
+    w = data[x0_end:patch]
+    if len(w) != patch - x0_end:
+        raise ValueError(f'{name}: the rewritten image is shorter than its fixups name')
+    parts = [bytes(x0), w, bytes(x1)]
     return parts, [hashlib.sha256(p).hexdigest() for p in parts]
 
 
-def text(s):
-    b = s.encode()
-    if len(b) >= HEX:
-        raise ValueError(f'text field too long: {s}')
-    return b + bytes(HEX - len(b))
-
-
-def write(out, layout, romfs_folder, fonts_folder, embed_hashes):
-    """layout: runtime-layout.json; romfs_folder: extracted/<version>/romfs (index.json, runtime-index.bin);
-    fonts_folder: extracted/firmware/shared-fonts (manifest.json); embed_hashes: {name: [x0, w, x1]}."""
-    modules = json.loads(Path(layout).read_text())
-    if [m['name'] for m in modules] != list(NAMES):
-        raise ValueError('module order')
-    romfs = json.loads((Path(romfs_folder) / 'index.json').read_text())
-    index_sha = hashlib.sha256((Path(romfs_folder) / 'runtime-index.bin').read_bytes()).hexdigest()
-    fonts = json.loads((Path(fonts_folder) / 'manifest.json').read_text())
-    if fonts.get('status') != 'pass' or [f['type'] for f in fonts['fonts']] != list(range(6)):
-        raise ValueError('shared font manifest')
-    main = modules[0]
-    b = bytearray(b'TOTKLAT1' + struct.pack('<II', 1, len(modules)))
-    b += struct.pack('<QQQ', main['probe_plt'], main['probe_slot'], romfs['romfs_size'])
-    b += text(romfs['romfs_sha256']) + text(index_sha)
-    b += struct.pack('<II', len(fonts['fonts']), 0)
-    for f in fonts['fonts']:
-        name = f"{f['type']}-{f['name']}.bfttf"
-        if (Path(fonts_folder) / name).stat().st_size != f['bfttf_bytes']:
-            raise ValueError(f'shared font {name} size')
-        b += text(name) + struct.pack('<QQ', f['bfttf_bytes'], f['font_bytes']) + text(f['sha256'])
-    for m in modules:
-        l, tags = m['layout'], {int(k): v for k, v in m['tags'].items()}
-        pool = bytearray()
-        offsets = []
-        for s in m['symbols']:
-            offsets.append(len(pool))
-            pool += s['name'].encode() + b'\0'
-        b += text(m['name']) + text(m['sha256'])
-        b += struct.pack('<10Q', *[v & MASK for v in (m['size'], l['TEXT_END'], l['RO_OFF'], l['DATA_OFF'], l['PATCH_OFF'],
-                                                      l['KEY_PAGE_OFF'], tags.get(12, 0), m['ctor_flag'], tags.get(25, 0),
-                                                      tags.get(27, 0))])
-        b += struct.pack('<IIII', len(m['symbols']), len(m['relocs']), len(m['gates']), len(pool))
-        b += b''.join(text(h) for h in embed_hashes[m['name']])
-        for r in m['relocs']:
-            b += struct.pack('<QIIq', r['where'], r['kind'], r['symbol'], r['addend'])
-        for s, at in zip(m['symbols'], offsets):
-            b += struct.pack('<IIIIQQ', at, int(s['defined']), s['binding'], s['type'], s['value'] & MASK, s['size'] & MASK)
-        for g in m['gates']:
-            b += struct.pack('<QQII', g['ret'], g['original'], int(g['timer']), g['arg'])
-        b += pool
-    Path(out).write_bytes(bytes(b))
-    return len(b)
+def write_embed(out, hashes):
+    """embed.txt from {name: (x0, w, x1)} (the SHA-256 strings embed_parts returns), in the loader's module order."""
+    lines = ['# BOTW-ipa: the embedded module parts, read by botw_late.c instead of gen_embed.py\'s ios_embed.h']
+    for name in NAMES:
+        for part, value in zip(('X0', 'W', 'X1'), hashes[name]):
+            if len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
+                raise ValueError(f'{name}: not a SHA-256: {value!r}')
+            lines.append(f'EMBED_{name.upper()}_{part} {value}')
+    Path(out).write_text('\n'.join(lines) + '\n')
+    return len(lines) - 1

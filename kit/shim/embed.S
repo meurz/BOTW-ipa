@@ -1,4 +1,4 @@
-// TOTK-ipa placeholders for the game modules; filled on the player's computer by kit/tools/macho.py.
+// BOTW-ipa placeholders for the game modules; filled on the player's computer by kit/tools/macho.py.
     .section __TOTKX,__mainx0
     .p2align 14
     .space 0x4000
