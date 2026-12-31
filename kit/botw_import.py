@@ -265,6 +265,8 @@ def main(argv):
         raise SystemExit('the game must be an uncompressed NSP or XCI')
     if B.input_kind(game) == 'nsp' and not update:
         raise SystemExit('a base NSP needs the 1.9.0 update: add --update <the 1.9.0 update .nsp or .nsz>')
+    if dlcs and not update:
+        raise SystemExit('a card image holds its own add-on content: leave out --dlc (pass the base NSP with --update to choose the packs)')
     if not (firmware or shared_fonts or B.fonts_valid(work / f'totk/extracted/firmware/shared-fonts')):
         raise SystemExit('Breath of the Wild needs the system fonts: add --firmware <unpacked firmware NCA directory> or '
                          '--shared-fonts <folder with the six .bfttf files>')

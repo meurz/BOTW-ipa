@@ -186,7 +186,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.resolve.outputs.sha }}
         run: |
-          tag="kit-$(date -u +%Y%m%d)-${SHA:0:7}"
+          tag="kit-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
           gh release create "$tag" botw-ipa-kit-*.tar.gz --target "$GITHUB_SHA" \
             --title "BOTW-ipa kit ($tag)" \
             --notes "Linux / macOS: the kits, with botw_import.py. Built from MacNativeGames ${SHA}. Contains no game files."
