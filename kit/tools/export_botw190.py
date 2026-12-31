@@ -183,7 +183,10 @@ def patch_kf_angle(m, stub):
     if not m.zero(stub, 4 * len(veneer)):
         raise ExportError('moving platforms veneer padding not empty')
     m.put(stub, *veneer)
-    m.put(KF_SITE, branch(KF_SITE, stub))
+    delta = stub - KF_SITE
+    if (delta & 3) or delta < -(1 << 27) or delta >= (1 << 27):
+        raise ExportError('moving platforms turn angle branch outside range')
+    m.put(KF_SITE, 0x94000000 | ((delta >> 2) & 0x3ffffff))   # bl veneer (getAngle's caller reads s0)
 
 
 def patch_realtime(m):
