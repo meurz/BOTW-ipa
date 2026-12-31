@@ -6,6 +6,8 @@ its app name, bundle identifier and URL scheme) with the game-derived parts left
 Differences from build_ipa.py, all in a copy of games/totk:
   - Gen/ios_embed.h is kit/shim's, which takes the embedded-code hashes from GameData/game-data/embed.txt at launch
     (kit/shim/botw_late.c, added to the app's sources);
+  - Gen/ios_nvn_pace.c is kit/shim's: nvn_mtl.m defines mtl_display_holds_any() for macOS only, hle_nvn.c calls it in
+    every build; the iPhone's answer is 0 (its pacing is the 60 Hz display link);
   - Gen/embed.S holds an empty 16 KiB placeholder per module section (same names and protections as gen_embed.py's);
   - no GameData and no shader seed: the import tool adds both;
   - no app icon (the game's control data is not there to extract it).
@@ -78,7 +80,7 @@ def main():
     import settings_strings
     env = dict(os.environ, DEVELOPER_DIR=developer_dir())
 
-    for name in ('ios_embed.h', 'embed.S', 'botw_late.c'):
+    for name in ('ios_embed.h', 'embed.S', 'botw_late.c', 'ios_nvn_pace.c'):
         shutil.copy2(KIT / 'shim' / name, gen / name)
     replace_once(tree / 'runtime/loader.c', 'int main(int argc,char **argv) {',
                  'int main(int argc,char **argv) {\n botw_late_load();   /* BOTW-ipa: ios_embed from GameData/game-data/embed.txt */')
@@ -89,7 +91,7 @@ def main():
         raise SystemExit('project.yml changed; update kit/build_shell.py')
     project = project.replace('          - game_patches_botw.c\n', '          - game_patches.c\n          - game_patches_v143.c\n')
     project = project.replace('-I../build\n', '-I../build -DGAME_BOTW=1 -DGAME_BOTW190=1\n')
-    project = project.replace('      - path: Gen/embed.S\n', '      - path: Gen/embed.S\n      - path: Gen/botw_late.c\n')
+    project = project.replace('      - path: Gen/embed.S\n', '      - path: Gen/embed.S\n      - path: Gen/botw_late.c\n      - path: Gen/ios_nvn_pace.c\n')
     # the Settings pane, copied so it can be given the game's own rows (build_ipa.py botw_pane) and the device's language
     settings = gen / 'Settings.bundle'
     shutil.rmtree(settings, ignore_errors=True)

@@ -99,6 +99,14 @@ jobs:
           python-version: '3.14'
       - name: Fetch MacNativeGames
         run: git init -q mng && git -C mng fetch -q --depth 1 "$MNG_URL" ${{ needs.resolve.outputs.sha }} && git -C mng checkout -q FETCH_HEAD
+      - name: The Python 1.9.0 export matches MacNativeGames' C patches
+        run: |
+          clang -std=gnu11 -O1 -ffunction-sections -fdata-sections -Wl,-dead_strip \
+            -DGAME_TOTK_RT=1 -DGAME_BOTW=1 -DGAME_BOTW190=1 \
+            -Imng/games/totk/runtime -Imng/games/totk/third_party/d2r_gfx/gfx/nvn/include \
+            mng/games/totk/runtime/game_patches_botw.c kit/selftest/export_check.c \
+            -framework CoreFoundation -o export_check
+          python kit/selftest/check_export.py ./export_check
       - name: Tools for the iOS build
         run: |
           brew install xcodegen cmake ninja
@@ -116,14 +124,6 @@ jobs:
         run: |
           python kit/tools/macho.py info out/shell/botw190/TOTK.app/TOTK
           codesign -d --entitlements - --xml out/shell/botw190/TOTK.app/TOTK
-      - name: The Python 1.9.0 export matches MacNativeGames' C patches
-        run: |
-          clang -std=gnu11 -O1 -ffunction-sections -fdata-sections -Wl,-dead_strip \
-            -DGAME_TOTK_RT=1 -DGAME_BOTW=1 -DGAME_BOTW190=1 \
-            -Imng/games/totk/runtime -Imng/games/totk/third_party/d2r_gfx/gfx/nvn/include \
-            mng/games/totk/runtime/game_patches_botw.c kit/selftest/export_check.c \
-            -framework CoreFoundation -o export_check
-          python kit/selftest/check_export.py ./export_check
       - name: Filling the real shell keeps a valid signature
         run: python kit/selftest/macho_check.py out/shell/botw190/TOTK.app/TOTK
       - name: Build hactool, SPIRV-Cross and the shader translator for macOS
